@@ -1,1 +1,1 @@
-"# Obsidian Plugins" 
+# Obsidian Plugins
