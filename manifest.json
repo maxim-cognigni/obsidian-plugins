@@ -1,0 +1,9 @@
+{
+  "id": "better-folder-notes",
+  "name": "Better Folder Notes",
+  "version": "1.0.0",
+  "minAppVersion": "1.5.7",
+  "description": "Gives every folder a hidden note with the same name that opens when you click the folder.",
+  "author": "foiks",
+  "isDesktopOnly": false
+}
