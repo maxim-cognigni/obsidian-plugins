@@ -1,0 +1,9 @@
+{
+  "id": "better-sync",
+  "name": "Better Sync",
+  "version": "1.0.0",
+  "minAppVersion": "1.5.7",
+  "description": "Back up your vault to a GitHub repository automatically.",
+  "author": "foiks",
+  "isDesktopOnly": false
+}
