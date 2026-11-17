@@ -7,6 +7,7 @@ const {
   Modal,
   Notice,
   TFile,
+  TFolder,
   requestUrl,
   debounce,
   arrayBufferToBase64,
@@ -68,6 +69,56 @@ function* batches(entries, maxBytes = 2_000_000, maxItems = 200) {
   if (batch.length) yield batch;
 }
 
+const IGNORE_FILE = '.gitignore';
+
+function globToRegExp(glob) {
+  let re = '';
+  for (let i = 0; i < glob.length; i++) {
+    const c = glob[i];
+    if (c === '*' && glob[i + 1] === '*') {
+      const slash = glob[i + 2] === '/';
+      re += slash ? '(?:.*/)?' : '.*';
+      i += slash ? 2 : 1;
+    } else if (c === '*') re += '[^/]*';
+    else if (c === '?') re += '[^/]';
+    else re += c.replace(/[.+^${}()|[\]\\]/g, '\\$&');
+  }
+  return re;
+}
+
+function parseIgnore(text) {
+  const rules = [];
+  for (let line of text.split(/\r?\n/)) {
+    line = line.trim();
+    if (!line || line.startsWith('#')) continue;
+    const negate = line.startsWith('!');
+    if (negate) line = line.slice(1);
+    const dirOnly = line.endsWith('/');
+    line = line.replace(/\/+$/, '');
+    if (!line) continue;
+    const anchored = line.includes('/');
+    const body = globToRegExp(line.replace(/^\//, ''));
+    rules.push({ negate, dirOnly, re: new RegExp(anchored ? `^${body}$` : `^(?:.*/)?${body}$`) });
+  }
+  return rules;
+}
+
+function matchIgnore(rules, path, isDir) {
+  let ignored = false;
+  for (const rule of rules) {
+    if ((!rule.dirOnly || isDir) && rule.re.test(path)) ignored = !rule.negate;
+  }
+  return ignored;
+}
+
+function isIgnored(rules, path, isDir = false) {
+  const parts = path.split('/');
+  for (let i = 1; i < parts.length; i++) {
+    if (matchIgnore(rules, parts.slice(0, i).join('/'), true)) return true;
+  }
+  return matchIgnore(rules, path, isDir);
+}
+
 const refPath = (branch) => branch.split('/').map(encodeURIComponent).join('/');
 const wait = (ms) => new Promise((resolve) => window.setTimeout(resolve, ms));
 
@@ -115,6 +166,25 @@ class BetterSyncPlugin extends Plugin {
     } else if (this.settings.mode === 'idle') {
       this.idleSync = debounce(() => this.sync(), ms, true);
     }
+  }
+
+  async readIgnore() {
+    const { adapter } = this.app.vault;
+    return (await adapter.exists(IGNORE_FILE)) ? adapter.read(IGNORE_FILE) : '';
+  }
+
+  async writeIgnore(text) {
+    await this.app.vault.adapter.write(IGNORE_FILE, text.endsWith('\n') || !text ? text : `${text}\n`);
+    this.fullScan = true;
+    this.idleSync?.();
+  }
+
+  async setFolderExcluded(path, excluded) {
+    const line = `/${path}/`;
+    const lines = (await this.readIgnore()).split(/\r?\n/).filter((l) => l.trim() !== line && l.trim() !== `!${line}`);
+    while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
+    if (isIgnored(parseIgnore(lines.join('\n')), path, true) !== excluded) lines.push(excluded ? line : `!${line}`);
+    await this.writeIgnore(lines.join('\n'));
   }
 
   onChange(file, oldPath) {
@@ -283,19 +353,26 @@ class BetterSyncPlugin extends Plugin {
     try {
       const head = await this.branchHead();
       const remote = full ? await this.remoteTree(head.tree) : null;
-      const files = new Map(this.app.vault.getFiles().map((f) => [f.path, f]));
+      const { vault } = this.app;
+      const ignoreText = await this.readIgnore();
+      const rules = parseIgnore(ignoreText);
+      const files = new Map();
+      for (const f of vault.getFiles()) {
+        if (!isIgnored(rules, f.path)) files.set(f.path, () => vault.readBinary(f));
+      }
+      if (ignoreText) files.set(IGNORE_FILE, () => vault.adapter.readBinary(IGNORE_FILE));
       const paths = full ? new Set([...files.keys(), ...Object.keys(s.index)]) : new Set(snapshot);
       const index = { ...s.index };
       const changes = [];
 
       for (const path of paths) {
-        const file = files.get(path);
-        if (!file) {
+        const read = files.get(path);
+        if (!read) {
           if (index[path] && (!remote || remote[path])) changes.push({ path, mode: '100644', type: 'blob', sha: null });
           delete index[path];
           continue;
         }
-        const buf = await this.app.vault.readBinary(file);
+        const buf = await read();
         const sha = await gitSha(buf);
         index[path] = sha;
         if (sha !== (remote ? remote[path] : s.index[path])) changes.push(await this.treeEntry(repo, path, buf));
@@ -569,6 +646,50 @@ class BetterSyncSettingTab extends PluginSettingTab {
             await plugin.save();
           })
       );
+
+    new Setting(el).setHeading().setName('Excluded folders');
+    el.createEl('p', {
+      cls: 'setting-item-description',
+      text: "Saved in the vault's .gitignore. Excluded folders are not uploaded, and their files already on GitHub are removed on the next sync.",
+    });
+
+    const ignoreText = await plugin.readIgnore();
+    const rules = parseIgnore(ignoreText);
+    const folders = plugin.app.vault
+      .getAllLoadedFiles()
+      .filter((f) => f instanceof TFolder && !f.isRoot())
+      .sort((a, b) => a.path.localeCompare(b.path));
+    for (const folder of folders) {
+      if (!folder.parent.isRoot() && isIgnored(rules, folder.parent.path, true)) continue;
+      const excluded = isIgnored(rules, folder.path, true);
+      const row = new Setting(el)
+        .setName(folder.name)
+        .setDesc(excluded ? 'Excluded' : 'Synced')
+        .addToggle((t) =>
+          t
+            .setValue(!excluded)
+            .setTooltip('Sync this folder')
+            .onChange(async (on) => {
+              await plugin.setFolderExcluded(folder.path, !on);
+              this.display();
+            })
+        );
+      row.settingEl.style.paddingLeft = `${(folder.path.split('/').length - 1) * 1.5}em`;
+    }
+
+    new Setting(el)
+      .setName('.gitignore rules')
+      .setDesc('Advanced: edit the rules directly. Changes are saved when you leave the field.')
+      .addTextArea((t) => {
+        t.setValue(ignoreText);
+        t.inputEl.rows = 6;
+        t.inputEl.style.width = '100%';
+        t.inputEl.addEventListener('blur', async () => {
+          if (t.getValue() === ignoreText) return;
+          await plugin.writeIgnore(t.getValue());
+          this.display();
+        });
+      });
 
     new Setting(el).setHeading().setName('Sync');
 
