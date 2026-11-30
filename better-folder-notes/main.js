@@ -9,7 +9,7 @@ class BetterFolderNotesPlugin extends Plugin {
     this.excluded = new Set((await this.loadData())?.excluded ?? []);
     this.styleEl = document.head.createEl('style');
     this.register(() => this.styleEl.remove());
-    this.scheduleRefresh = debounce(() => this.refresh(), 50, true);
+    this.scheduleRefresh = debounce(() => this.refresh(), 10);
 
     this.addCommand({
       id: 'create-missing-folder-notes',
@@ -43,8 +43,17 @@ class BetterFolderNotesPlugin extends Plugin {
     return `${folder.path}/${folder.name}.md`;
   }
 
+  excludedBy(folder) {
+    while (folder && !this.excluded.has(folder.path)) folder = folder.parent;
+    return folder;
+  }
+
   isEnabled(folder) {
-    return folder instanceof TFolder && !folder.isRoot() && !this.excluded.has(folder.path);
+    return folder instanceof TFolder && !folder.isRoot() && !this.excludedBy(folder);
+  }
+
+  isFolderNote(file) {
+    return file?.extension === 'md' && file.basename === file.parent?.name && this.isEnabled(file.parent);
   }
 
   noteFolders() {
@@ -82,6 +91,11 @@ class BetterFolderNotesPlugin extends Plugin {
   onFileMenu(menu, folder) {
     if (!(folder instanceof TFolder) || folder.isRoot()) return;
     const excluded = this.excluded.has(folder.path);
+    const parent = this.excludedBy(folder.parent);
+    if (parent) {
+      menu.addItem((item) => item.setTitle(`Folder notes excluded by "${parent.name}"`).setIcon('file-x').setDisabled(true));
+      return;
+    }
     menu.addItem((item) =>
       item
         .setTitle(excluded ? 'Enable folder note' : 'Exclude from folder notes')
@@ -97,8 +111,8 @@ class BetterFolderNotesPlugin extends Plugin {
   }
 
   onCreate(folder) {
+    if (this.isFolderNote(folder)) this.scheduleRefresh();
     if (!(folder instanceof TFolder)) return;
-    this.scheduleRefresh();
     this.later(() => {
       if (this.app.vault.getFolderByPath(folder.path) === folder && this.isEnabled(folder)) this.ensureNote(folder);
     }, 300);
@@ -123,10 +137,13 @@ class BetterFolderNotesPlugin extends Plugin {
 
   refresh() {
     const sel = (path) => `[data-path="${CSS.escape(path)}"]`;
-    const hidden = this.noteFolders().map((f) => `.nav-file:has(> .nav-file-title${sel(this.notePath(f))})`);
-    let css = hidden.length ? `${hidden.join(',\n')} { display: none !important; }` : '';
+    let css = this.app.vault
+      .getAllLoadedFiles()
+      .filter((f) => this.isFolderNote(f))
+      .map((f) => `.nav-file:has(> .nav-file-title${sel(f.path)}) { display: none !important; }`)
+      .join('\n');
     const active = this.app.workspace.getActiveFile();
-    if (active && this.isEnabled(active.parent) && active.path === this.notePath(active.parent)) {
+    if (this.isFolderNote(active)) {
       css += `\n.nav-folder-title${sel(active.parent.path)} {
   background-color: var(--nav-item-background-active);
   color: var(--nav-item-color-active);
