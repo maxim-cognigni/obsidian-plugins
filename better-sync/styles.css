@@ -1,0 +1,83 @@
+.better-sync-tree {
+  max-height: 320px;
+  overflow: auto;
+  padding: 6px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-m);
+  font-size: var(--font-ui-small);
+}
+
+.better-sync-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 26px;
+  padding: 0 8px 0 4px;
+  border-radius: var(--radius-s);
+  cursor: pointer;
+}
+
+.better-sync-row:hover {
+  background-color: var(--background-modifier-hover);
+}
+
+.better-sync-row::-webkit-details-marker {
+  display: none;
+}
+
+.better-sync-row input[type='checkbox'] {
+  margin: 0;
+}
+
+.better-sync-arrow,
+.better-sync-icon {
+  --icon-size: 14px;
+  display: flex;
+  flex: none;
+  width: 14px;
+  color: var(--text-faint);
+}
+
+details[open] > .better-sync-row .better-sync-arrow {
+  transform: rotate(90deg);
+}
+
+.better-sync-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.better-sync-row.is-excluded .better-sync-name {
+  color: var(--text-faint);
+  text-decoration: line-through;
+}
+
+.better-sync-row.is-partial::after {
+  content: '';
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin-inline-start: auto;
+  border-radius: 50%;
+  background-color: var(--text-faint);
+}
+
+.better-sync-children {
+  padding-inline-start: 20px;
+}
+
+.better-sync-rules {
+  margin: 8px 0 16px;
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+}
+
+.better-sync-rules textarea {
+  width: 100%;
+  margin-top: 8px;
+  font-family: var(--font-monospace);
+}
+
+.is-mobile .better-sync-row {
+  min-height: 40px;
+}
