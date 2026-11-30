@@ -1,7 +1,7 @@
 {
   "id": "better-sync",
   "name": "Better Sync",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "minAppVersion": "1.8.7",
   "description": "Keep your vault in sync across devices with a GitHub repository.",
   "author": "foiks",

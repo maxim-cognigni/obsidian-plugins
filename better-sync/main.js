@@ -6,6 +6,7 @@ const {
   Setting,
   Modal,
   Notice,
+  Platform,
   TFile,
   TFolder,
   requestUrl,
@@ -192,6 +193,7 @@ class BetterSyncPlugin extends Plugin {
     await this.loadIgnore();
 
     this.statusEl = this.addStatusBarItem();
+    if (Platform.isMobile) this.createSyncButton();
     this.setStatus(this.settings.repo ? 'idle' : 'not configured');
     this.addRibbonIcon('refresh-cw', 'Sync vault to GitHub', () => this.sync(true));
     this.addCommand({ id: 'sync-now', name: 'Sync now', callback: () => this.sync(true) });
@@ -201,6 +203,10 @@ class BetterSyncPlugin extends Plugin {
     this.app.workspace.onLayoutReady(() => {
       for (const event of ['create', 'modify', 'delete', 'rename']) {
         this.registerEvent(this.app.vault.on(event, (file, oldPath) => this.onChange(file, oldPath)));
+      }
+      if (this.buttonEl) {
+        this.placeSyncButton();
+        this.registerEvent(this.app.workspace.on('layout-change', () => this.placeSyncButton()));
       }
       this.registerDomEvent(window, 'focus', () => this.checkRemote());
       this.registerDomEvent(document, 'visibilitychange', () => {
@@ -222,19 +228,66 @@ class BetterSyncPlugin extends Plugin {
   }
 
   setStatus(text) {
+    this.status = text;
     this.statusEl.setText(`Better Sync: ${text}`);
+    this.updateSyncButton();
+  }
+
+  createSyncButton() {
+    this.buttonEl = createEl('button', { cls: 'better-sync-button' });
+    this.buttonEl.createSpan('better-sync-dot');
+    this.buttonTextEl = this.buttonEl.createSpan();
+    this.register(() => this.buttonEl.remove());
+    this.registerDomEvent(this.buttonEl, 'click', () => this.sync(true));
+    this.registerInterval(window.setInterval(() => this.updateSyncButton(), 1000));
+  }
+
+  placeSyncButton() {
+    const name = this.app.workspace.leftSplit?.containerEl?.querySelector('.workspace-drawer-header-name');
+    if (name && !name.contains(this.buttonEl)) name.append(this.buttonEl);
+    this.updateSyncButton();
+  }
+
+  updateSyncButton() {
+    if (!this.buttonEl?.isConnected || document.hidden) return;
+    const state = this.status.split(/[ …]/)[0];
+    const next = this.nextSyncAt();
+    let text = next ? `${Math.max(0, Math.ceil((next - Date.now()) / 1000))}s` : '';
+    if (state === 'syncing') text = '…';
+    else if (state === 'action') text = '!';
+    else if (state === 'error') text = `! ${text}`.trim();
+    this.buttonEl.dataset.state = state;
+    this.buttonEl.setAttribute('aria-label', `Sync now (${this.status})`);
+    if (this.buttonTextEl.textContent !== text) this.buttonTextEl.textContent = text;
+  }
+
+  nextSyncAt() {
+    const { mode, seconds, token, repo } = this.settings;
+    if (!token || !repo || mode === 'manual') return null;
+    if (mode === 'interval') return this.tickAt;
+    const ready = Math.max(this.lastChange + seconds * 1000, this.lastSync + 10000);
+    const check = this.tickAt + Math.max(0, Math.ceil((ready - this.tickAt) / CHECK_INTERVAL)) * CHECK_INTERVAL;
+    return this.idleAt ? Math.min(check, this.idleAt) : check;
   }
 
   applySchedule() {
     window.clearInterval(this.intervalId);
     this.idleSync?.cancel();
     this.idleSync = null;
+    this.idleAt = 0;
     const ms = Math.max(5, this.settings.seconds) * 1000;
+    const every = (delay, task) => {
+      this.tickAt = Date.now() + delay;
+      this.intervalId = window.setInterval(() => {
+        this.tickAt = Date.now() + delay;
+        task();
+      }, delay);
+    };
     if (this.settings.mode === 'interval') {
-      this.intervalId = window.setInterval(() => this.syncing || this.sync(), ms);
+      every(ms, () => this.syncing || this.sync());
     } else if (this.settings.mode === 'idle') {
       this.idleSync = debounce(() => this.sync(), ms, true);
-      this.intervalId = window.setInterval(() => this.checkRemote(), CHECK_INTERVAL);
+      every(CHECK_INTERVAL, () => this.checkRemote());
     }
   }
 
@@ -280,6 +333,7 @@ class BetterSyncPlugin extends Plugin {
 
   markChanged() {
     this.lastChange = Date.now();
+    if (this.idleSync) this.idleAt = this.lastChange + Math.max(5, this.settings.seconds) * 1000;
     if (this.settings.repo && !this.syncing) this.setStatus('changes pending');
     this.idleSync?.();
   }
@@ -436,6 +490,8 @@ class BetterSyncPlugin extends Plugin {
     }
     this.syncing = true;
     this.lastSync = Date.now();
+    this.idleSync?.cancel();
+    this.idleAt = 0;
     this.setStatus('syncing…');
     try {
       const { down, up, conflicts, skipped } = await this.syncWithRetry(manual);

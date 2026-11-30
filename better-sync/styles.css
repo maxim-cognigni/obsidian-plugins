@@ -81,3 +81,66 @@ details[open] > .better-sync-row .better-sync-arrow {
 .is-mobile .better-sync-row {
   min-height: 40px;
 }
+
+.workspace-drawer-header-name:has(> .better-sync-button) {
+  display: flex;
+  align-items: center;
+}
+
+button.better-sync-button {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  width: auto;
+  min-width: 44px;
+  height: 44px;
+  margin: -8px 0;
+  padding: 0 10px;
+  border: none;
+  background: none;
+  box-shadow: none;
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  font-variant-numeric: tabular-nums;
+}
+
+.better-sync-dot {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background-color: var(--text-faint);
+}
+
+[data-state='synced'] > .better-sync-dot {
+  background-color: var(--color-green);
+}
+
+[data-state='changes'] > .better-sync-dot {
+  background-color: var(--color-yellow);
+}
+
+[data-state='action'] > .better-sync-dot,
+[data-state='error'] > .better-sync-dot {
+  background-color: var(--color-red);
+}
+
+[data-state='syncing'] > .better-sync-dot {
+  background-color: var(--interactive-accent);
+  animation: better-sync-pulse 1s ease-in-out infinite alternate;
+}
+
+@keyframes better-sync-pulse {
+  to {
+    opacity: 0.3;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .better-sync-dot {
+    animation: none !important;
+  }
+}
