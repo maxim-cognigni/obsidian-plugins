@@ -142,6 +142,18 @@ class BetterFolderNotesPlugin extends Plugin {
       .filter((f) => this.isFolderNote(f))
       .map((f) => `.nav-file:has(> .nav-file-title${sel(f.path)}) { display: none !important; }`)
       .join('\n');
+    for (const path of this.excluded) {
+      css += `\n.nav-folder-title${sel(path)}::after {
+  content: "";
+  flex: none;
+  align-self: center;
+  width: 6px;
+  height: 6px;
+  margin-inline-start: auto;
+  border-radius: 50%;
+  background-color: var(--text-faint);
+}`;
+    }
     const active = this.app.workspace.getActiveFile();
     if (this.isFolderNote(active)) {
       css += `\n.nav-folder-title${sel(active.parent.path)} {

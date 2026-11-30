@@ -127,6 +127,7 @@ class BetterSyncPlugin extends Plugin {
     this.settings = Object.assign({}, DEFAULTS, await this.loadData());
     this.dirty = new Set();
     this.fullScan = true;
+    this.setIgnore(await this.readIgnore());
 
     this.statusEl = this.addStatusBarItem();
     this.setStatus(this.settings.repo ? 'idle' : 'not configured');
@@ -173,8 +174,15 @@ class BetterSyncPlugin extends Plugin {
     return (await adapter.exists(IGNORE_FILE)) ? adapter.read(IGNORE_FILE) : '';
   }
 
+  setIgnore(text) {
+    this.ignoreText = text;
+    this.rules = parseIgnore(text);
+  }
+
   async writeIgnore(text) {
-    await this.app.vault.adapter.write(IGNORE_FILE, text.endsWith('\n') || !text ? text : `${text}\n`);
+    if (text && !text.endsWith('\n')) text += '\n';
+    await this.app.vault.adapter.write(IGNORE_FILE, text);
+    this.setIgnore(text);
     this.fullScan = true;
     this.idleSync?.();
   }
@@ -188,12 +196,12 @@ class BetterSyncPlugin extends Plugin {
   }
 
   onChange(file, oldPath) {
-    if (file instanceof TFile) {
-      this.dirty.add(file.path);
-      if (oldPath) this.dirty.add(oldPath);
-    } else {
-      this.fullScan = true;
-    }
+    const isDir = !(file instanceof TFile);
+    const paths = [file.path, oldPath].filter((p) => p && !isIgnored(this.rules, p, isDir));
+    if (!paths.length) return;
+    if (isDir) this.fullScan = true;
+    else paths.forEach((p) => this.dirty.add(p));
+    if (this.settings.repo && !this.syncing) this.setStatus('changes pending');
     this.idleSync?.();
   }
 
@@ -204,6 +212,7 @@ class BetterSyncPlugin extends Plugin {
       headers: {
         Authorization: `Bearer ${this.settings.token}`,
         Accept: 'application/vnd.github+json',
+        'Cache-Control': 'no-cache',
         'X-GitHub-Api-Version': '2022-11-28',
       },
       contentType: body ? 'application/json' : undefined,
@@ -321,7 +330,7 @@ class BetterSyncPlugin extends Plugin {
     this.setStatus('syncing…');
     try {
       const count = await this.push(manual);
-      this.setStatus(`synced ${moment().format('HH:mm')}`);
+      this.setStatus(this.dirty.size || this.fullScan ? 'changes pending' : `synced ${moment().format('HH:mm')}`);
       if (manual) new Notice(count ? `Better Sync: pushed ${count} changes` : 'Better Sync: already up to date');
     } catch (e) {
       this.setStatus('error');
@@ -344,6 +353,11 @@ class BetterSyncPlugin extends Plugin {
       Object.assign(s, { index: {}, indexKey: key });
       this.fullScan = true;
     }
+    const ignoreText = await this.readIgnore();
+    if (ignoreText !== this.ignoreText) {
+      this.setIgnore(ignoreText);
+      this.fullScan = true;
+    }
 
     const full = force || this.fullScan;
     const snapshot = [...this.dirty];
@@ -351,34 +365,42 @@ class BetterSyncPlugin extends Plugin {
     this.fullScan = false;
 
     try {
-      const head = await this.branchHead();
-      const remote = full ? await this.remoteTree(head.tree) : null;
       const { vault } = this.app;
-      const ignoreText = await this.readIgnore();
-      const rules = parseIgnore(ignoreText);
       const files = new Map();
       for (const f of vault.getFiles()) {
-        if (!isIgnored(rules, f.path)) files.set(f.path, () => vault.readBinary(f));
+        if (!isIgnored(this.rules, f.path)) files.set(f.path, () => vault.readBinary(f));
       }
       if (ignoreText) files.set(IGNORE_FILE, () => vault.adapter.readBinary(IGNORE_FILE));
       const paths = full ? new Set([...files.keys(), ...Object.keys(s.index)]) : new Set(snapshot);
+      const hashFiles = async () => {
+        const shas = new Map();
+        for (const path of paths) {
+          if (files.has(path)) shas.set(path, await gitSha(await files.get(path)()));
+        }
+        return shas;
+      };
+      const [remote, shas] = await Promise.all([full ? this.remoteTree() : s.index, hashFiles()]);
       const index = { ...s.index };
       const changes = [];
+      const updated = [];
 
       for (const path of paths) {
-        const read = files.get(path);
-        if (!read) {
-          if (index[path] && (!remote || remote[path])) changes.push({ path, mode: '100644', type: 'blob', sha: null });
+        if (shas.has(path)) {
+          index[path] = shas.get(path);
+          if (index[path] !== remote[path]) updated.push(path);
+        } else {
+          if (index[path] && remote[path]) changes.push({ path, mode: '100644', type: 'blob', sha: null });
           delete index[path];
-          continue;
         }
-        const buf = await read();
-        const sha = await gitSha(buf);
-        index[path] = sha;
-        if (sha !== (remote ? remote[path] : s.index[path])) changes.push(await this.treeEntry(repo, path, buf));
       }
 
-      if (changes.length) {
+      if (changes.length || updated.length) {
+        const head = await this.branchHead();
+        for (const path of updated) {
+          const buf = await files.get(path)();
+          index[path] = await gitSha(buf);
+          changes.push(await this.treeEntry(repo, path, buf));
+        }
         let tree = head.tree;
         for (const batch of batches(changes)) {
           tree = (await this.api('POST', `${repo}/git/trees`, { base_tree: tree, tree: batch })).sha;
@@ -441,8 +463,13 @@ class BetterSyncPlugin extends Plugin {
     return res.commit.sha;
   }
 
-  async remoteTree(sha) {
-    const res = await this.api('GET', `/repos/${this.settings.repo}/git/trees/${sha}?recursive=1`);
+  async remoteTree() {
+    const { repo, branch } = this.settings;
+    const get = (ref) => this.api('GET', `/repos/${repo}/git/trees/${ref}?recursive=1`);
+    const res = await get(encodeURIComponent(`heads/${branch}`)).catch(async (e) => {
+      if (e.status !== 404 && e.status !== 409) throw e;
+      return get((await this.branchHead()).tree);
+    });
     return Object.fromEntries(res.tree.filter((e) => e.type === 'blob').map((e) => [e.path, e.sha]));
   }
 
